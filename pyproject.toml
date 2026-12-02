@@ -41,6 +41,11 @@ required-environments = [
 # that never asked for one. Nothing here needs the exemption today. uv still allows a pre-release
 # for a direct specifier that names it, so a future rc pin needs no setting here.
 
+[tool.uv.exclude-newer-package]
+mistralai-capabilities-backend-workflows = false
+mistralai-capabilities-base-core = false
+mistralai-capabilities-deployment-apps = false
+
 [tool.uv.sources]
 
 # Globs, not an enumeration, so the member set follows capability selection with no hand-editing. A
