@@ -1,8 +1,9 @@
-"""Daily news digest: the five most important stories for the world, France and Alsace, emailed.
+"""Daily news digest: the five most important stories for the world, France and Alsace.
 
 The workflow fetches three RSS feeds, has a Mistral model pick and summarize the most important
-stories of each feed, then emails the digest. A `dry_run` input builds and returns the digest
-without sending it: use it to test the feeds, the model and the layout before the schedule fires.
+stories of each feed, and returns the digest as markdown, readable directly in the execution
+result or in Vibe. Sending the digest by email is opt-in through the `send_email` input: the
+SMTP account and the recipient must then be configured (see `env.digest`).
 """
 
 import asyncio
@@ -16,8 +17,10 @@ from email.utils import formataddr, parseaddr
 
 from mistralai import workflows
 from mistralai.workflows.plugins.mistralai import (
+    ChatAssistantWorkflowOutput,
     ChatCompletionRequest,
     SystemMessage,
+    TextOutput,
     UserMessage,
     chat_parse_to_model,
 )
@@ -49,16 +52,9 @@ class CategoryPicks(BaseModel):
 
 
 class DigestInput(BaseModel):
-    dry_run: bool = False
+    send_email: bool = False
     recipient_email: str | None = None
     picks_per_category: int = _DEFAULT_PICKS
-
-
-class DigestOutput(BaseModel):
-    subject: str
-    html: str
-    sent_to: str | None
-    categories: dict[str, list[NewsPick]]
 
 
 def _clean_text(raw: str | None) -> str:
@@ -139,6 +135,16 @@ def _picks_prompt(category: str, items: list[FeedItem], count: int) -> str:
     )
 
 
+def _build_markdown(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
+    sections = [f"# Résumé d'actualité — {date_label}"]
+    for category, picks in categories.items():
+        sections.append(f"\n## {category}\n")
+        for pick in picks:
+            sections.append(f"- **[{pick.title}]({pick.url})** — {pick.summary}")
+    sections.append("\n---\n*Résumé automatique de votre agent Mistral.*")
+    return "\n".join(sections)
+
+
 def _build_html(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
     sections: list[str] = []
     for category, picks in categories.items():
@@ -190,7 +196,7 @@ async def send_email(subject: str, html_body: str, recipient: str) -> None:
 @workflows.workflow.define(name="daily_news_digest")
 class DailyNewsDigest:
     @workflows.workflow.entrypoint
-    async def run(self, data: DigestInput) -> DigestOutput:
+    async def run(self, data: DigestInput) -> ChatAssistantWorkflowOutput:
         feeds = await asyncio.gather(
             fetch_feed(digest_env.digest_world_feed_url),
             fetch_feed(digest_env.digest_france_feed_url),
@@ -218,24 +224,27 @@ class DailyNewsDigest:
         now = workflows.workflow.now()
         date_label = now.strftime("%d/%m/%Y")
         subject = f"Votre résumé d'actualité du {date_label}"
+        markdown = _build_markdown(date_label, picks_by_category)
         html_body = _build_html(date_label, picks_by_category)
-        recipient = data.recipient_email or digest_env.digest_recipient_email
-        if data.dry_run:
-            return DigestOutput(
-                subject=subject,
-                html=html_body,
-                sent_to=None,
-                categories=picks_by_category,
-            )
-        if not recipient:
-            raise workflows.WorkflowError(
-                "No recipient configured: pass recipient_email in the input or set "
-                "DIGEST_RECIPIENT_EMAIL in the deployment settings."
-            )
-        await send_email(subject=subject, html_body=html_body, recipient=recipient)
-        return DigestOutput(
-            subject=subject,
-            html=html_body,
-            sent_to=recipient,
-            categories=picks_by_category,
+        sent_to: str | None = None
+        if data.send_email:
+            recipient = data.recipient_email or digest_env.digest_recipient_email
+            if not recipient:
+                raise workflows.WorkflowError(
+                    "No recipient configured: pass recipient_email in the input or set "
+                    "DIGEST_RECIPIENT_EMAIL in the deployment settings."
+                )
+            await send_email(subject=subject, html_body=html_body, recipient=recipient)
+            sent_to = recipient
+        return ChatAssistantWorkflowOutput(
+            content=[TextOutput(text=markdown)],
+            structuredContent={
+                "subject": subject,
+                "html": html_body,
+                "sent_to": sent_to,
+                "categories": {
+                    category: [pick.model_dump() for pick in picks]
+                    for category, picks in picks_by_category.items()
+                },
+            },
         )

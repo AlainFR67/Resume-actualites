@@ -101,6 +101,10 @@ async def _fake_chat_parse(
     )
 
 
+def _worker(activities: list) -> None:
+    raise NotImplementedError
+
+
 def test_parse_feed_rss() -> None:
     items = _parse_feed(RSS_SAMPLE)
     assert [item.title for item in items] == ["Première dépêche", "Deuxième dépêche"]
@@ -115,62 +119,7 @@ def test_parse_feed_atom() -> None:
     assert items[0].summary == "Texte du résumé Atom"
 
 
-async def test_dry_run_builds_digest_without_sending(temporal_env) -> None:
-    sent: list[str] = []
-
-    @workflows.activity(name="send_email")
-    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
-        sent.append(recipient)
-
-    async with create_test_worker(
-        temporal_env,
-        workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
-    ):
-        handle = await temporal_env.client.start_workflow(
-            "daily_news_digest",
-            {"dry_run": True},
-            id="test-digest-dry-run",
-            task_queue="test-task-queue",
-            execution_timeout=timedelta(seconds=20),
-        )
-        result = await asyncio.wait_for(handle.result(), timeout=15)
-
-    assert result["sent_to"] is None
-    assert result["subject"].startswith("Votre résumé d'actualité du ")
-    assert sorted(result["categories"]) == ["Alsace", "France", "Monde"]
-    for picks in result["categories"].values():
-        assert [pick["title"] for pick in picks] == [f"Info {i}" for i in range(1, 6)]
-    assert "Info 1" in result["html"]
-    assert sent == []
-
-
-async def test_run_sends_to_the_requested_recipient(temporal_env) -> None:
-    sent: list[str] = []
-
-    @workflows.activity(name="send_email")
-    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
-        sent.append(recipient)
-
-    async with create_test_worker(
-        temporal_env,
-        workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
-    ):
-        handle = await temporal_env.client.start_workflow(
-            "daily_news_digest",
-            {"dry_run": False, "recipient_email": "moi@example.com"},
-            id="test-digest-send",
-            task_queue="test-task-queue",
-            execution_timeout=timedelta(seconds=20),
-        )
-        result = await asyncio.wait_for(handle.result(), timeout=15)
-
-    assert result["sent_to"] == "moi@example.com"
-    assert sent == ["moi@example.com"]
-
-
-async def test_run_without_recipient_fails(temporal_env) -> None:
+async def test_default_run_returns_digest_without_sending(temporal_env) -> None:
     sent: list[str] = []
 
     @workflows.activity(name="send_email")
@@ -184,7 +133,66 @@ async def test_run_without_recipient_fails(temporal_env) -> None:
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
-            {"dry_run": False},
+            {},
+            id="test-digest-no-email",
+            task_queue="test-task-queue",
+            execution_timeout=timedelta(seconds=20),
+        )
+        result = await asyncio.wait_for(handle.result(), timeout=15)
+
+    text = result["content"][0]["text"]
+    structured = result["structuredContent"]
+    assert result["content"][0]["type"] == "text"
+    assert text.startswith("# Résumé d'actualité — ")
+    assert "[Info 1](https://example.com/Info 1)" in text
+    assert sorted(structured["categories"]) == ["Alsace", "France", "Monde"]
+    for picks in structured["categories"].values():
+        assert [pick["title"] for pick in picks] == [f"Info {i}" for i in range(1, 6)]
+    assert structured["sent_to"] is None
+    assert "<html>" in structured["html"]
+    assert sent == []
+
+
+async def test_send_email_input_sends_to_the_requested_recipient(temporal_env) -> None:
+    sent: list[str] = []
+
+    @workflows.activity(name="send_email")
+    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
+        sent.append(recipient)
+
+    async with create_test_worker(
+        temporal_env,
+        workflows=[DailyNewsDigest],
+        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
+    ):
+        handle = await temporal_env.client.start_workflow(
+            "daily_news_digest",
+            {"send_email": True, "recipient_email": "moi@example.com"},
+            id="test-digest-send",
+            task_queue="test-task-queue",
+            execution_timeout=timedelta(seconds=20),
+        )
+        result = await asyncio.wait_for(handle.result(), timeout=15)
+
+    assert result["structuredContent"]["sent_to"] == "moi@example.com"
+    assert sent == ["moi@example.com"]
+
+
+async def test_send_email_without_recipient_fails(temporal_env) -> None:
+    sent: list[str] = []
+
+    @workflows.activity(name="send_email")
+    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
+        sent.append(recipient)  # pragma: no cover
+
+    async with create_test_worker(
+        temporal_env,
+        workflows=[DailyNewsDigest],
+        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
+    ):
+        handle = await temporal_env.client.start_workflow(
+            "daily_news_digest",
+            {"send_email": True},
             id="test-digest-no-recipient",
             task_queue="test-task-queue",
             execution_timeout=timedelta(seconds=20),
