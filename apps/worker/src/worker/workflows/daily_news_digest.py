@@ -20,7 +20,7 @@ from mistralai.workflows.plugins.mistralai import (
     TextOutput,
 )
 from mistralai.workflows.plugins.mistralai.connectors import (
-    ConnectorClient,
+    ToolCallClient,
     connector,
     uses_connectors,
 )
@@ -218,7 +218,7 @@ async def send_email(
     subject: str,
     html_body: str,
     recipient: str,
-    client: ConnectorClient = Depends(gmail),
+    client: ToolCallClient = Depends(gmail),
 ) -> None:
     """Send the digest email through the Gmail connector."""
     await client.call_tool(
