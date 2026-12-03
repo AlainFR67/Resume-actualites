@@ -53,7 +53,8 @@ RUN --mount=type=bind,source=deploy/docker/worker-packages,target=/tmp/worker-pa
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     sh /tmp/worker-packages/install.sh
 USER 1000:1000
-ENV HEALTH_SERVER_HOST=127.0.0.1 HEALTH_SERVER_PORT=3001
+ENV HEALTH_SERVER_HOST=127.0.0.1 HEALTH_SERVER_PORT=3001 \
+    MISTRAL_SECRETS_ENABLED=true
 HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=20s \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3001/health', timeout=5).status==200 else 1)"
 CMD ["sh", "-c", "exec uv run --frozen --no-dev --no-sync --directory apps/worker python -m worker.entrypoints.worker"]
