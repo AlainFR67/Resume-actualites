@@ -360,6 +360,7 @@ def _smtp_diagnostics() -> str:
 )
 async def send_email(subject: str, html_body: str, text_body: str, recipient: str) -> None:
     """Send the digest email through the configured SMTP account."""
+    import logging
     import smtplib
 
     username = " ".join((digest_env.smtp_username or "").split())
@@ -378,6 +379,13 @@ async def send_email(subject: str, html_body: str, text_body: str, recipient: st
     message["Subject"] = subject
     message.set_content(text_body)
     message.add_alternative(html_body, subtype="html")
+    logging.getLogger(__name__).warning(
+        "smtp credential shape: username=%r password_length=%d "
+        "password_is_gmail_app_password=%s",
+        username,
+        len(password),
+        bool(re.fullmatch(r"[a-z]{16}", password)),
+    )
     with smtplib.SMTP(digest_env.smtp_host, digest_env.smtp_port, timeout=30) as server:
         server.starttls()
         server.login(username, password)
