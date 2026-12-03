@@ -232,8 +232,8 @@ async def send_email(subject: str, html_body: str, recipient: str) -> None:
     """Send the digest email through the configured SMTP account."""
     import smtplib
 
-    username = digest_env.smtp_username
-    password = digest_env.smtp_password
+    username = " ".join((digest_env.smtp_username or "").split())
+    password = "".join((digest_env.smtp_password or "").split())
     if not username or not password:
         raise workflows.WorkflowError(
             "SMTP credentials are missing: set the SMTP_USERNAME and SMTP_PASSWORD workspace "
