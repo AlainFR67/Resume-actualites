@@ -27,6 +27,8 @@ from mistralai.workflows.plugins.mistralai import (
 from pydantic import BaseModel, Field
 
 with workflows.workflow.unsafe.imports_passed_through():
+    import mistralai.client
+
     from env.digest import env as digest_env
 
 
