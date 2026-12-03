@@ -3,7 +3,8 @@
 The workflow fetches three RSS feeds, has a Mistral model pick and summarize the most important
 stories of each feed, and returns the digest as markdown, readable directly in the execution
 result or in Vibe. Sending the digest by email is opt-in through the `send_email` input: the
-recipient must then be configured (see `env.digest`); sending goes through the Gmail connector.
+recipient must then be configured (see `env.digest`); sending goes through a workspace-secret
+SMTP account, so unattended scheduled runs can send without any user being connected.
 """
 
 import asyncio
@@ -12,17 +13,13 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from datetime import timedelta
+from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
 
 from mistralai import workflows
-from mistralai.workflows import Depends
 from mistralai.workflows.plugins.mistralai import (
     ChatAssistantWorkflowOutput,
     TextOutput,
-)
-from mistralai.workflows.plugins.mistralai.connectors import (
-    ToolCallClient,
-    connector,
-    uses_connectors,
 )
 from pydantic import BaseModel, Field
 
@@ -208,32 +205,37 @@ def _build_html(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
     )
 
 
-gmail = connector("gmail")
-
-
 @workflows.activity(
     start_to_close_timeout=timedelta(seconds=60), retry_policy_max_attempts=2
 )
-async def send_email(
-    subject: str,
-    html_body: str,
-    recipient: str,
-    client: ToolCallClient = Depends(gmail),
-) -> None:
-    """Send the digest email through the Gmail connector."""
-    await client.call_tool(
-        tool_name="send_email",
-        arguments={
-            "to": [recipient],
-            "subject": subject,
-            "htmlBody": html_body,
-            "body": "Ce résumé contient du HTML. Ouvrez-le dans un client de messagerie compatible.",
-        },
+async def send_email(subject: str, html_body: str, recipient: str) -> None:
+    """Send the digest email through the configured SMTP account."""
+    import smtplib
+
+    username = digest_env.smtp_username
+    password = digest_env.smtp_password
+    if not username or not password:
+        raise workflows.WorkflowError(
+            "SMTP credentials are missing: set the SMTP_USERNAME and SMTP_PASSWORD workspace "
+            "secrets (or local environment variables) so the digest can send its email."
+        )
+    sender_address = digest_env.digest_sender_email or username
+    sender = formataddr(parseaddr(sender_address))
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(
+        "Ce résumé contient du HTML. Ouvrez-le dans un client de messagerie compatible."
     )
+    message.add_alternative(html_body, subtype="html")
+    with smtplib.SMTP(digest_env.smtp_host, digest_env.smtp_port, timeout=30) as server:
+        server.starttls()
+        server.login(username, password)
+        server.send_message(message)
 
 
 @workflows.workflow.define(name="daily_news_digest")
-@uses_connectors(gmail)
 class DailyNewsDigest:
     @workflows.workflow.entrypoint
     async def run(self, data: DigestInput) -> ChatAssistantWorkflowOutput:
