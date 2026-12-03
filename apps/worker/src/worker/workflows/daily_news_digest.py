@@ -18,19 +18,11 @@ from email.utils import formataddr, parseaddr
 from mistralai import workflows
 from mistralai.workflows.plugins.mistralai import (
     ChatAssistantWorkflowOutput,
-    ChatCompletionRequest,
-    SystemMessage,
     TextOutput,
-    UserMessage,
-    chat_parse_to_model,
 )
 from pydantic import BaseModel, Field
 
 with workflows.workflow.unsafe.imports_passed_through():
-    import urllib.request
-
-    import mistralai.client
-
     from env.digest import env as digest_env
 
 
@@ -139,6 +131,38 @@ def _picks_prompt(category: str, items: list[FeedItem], count: int) -> str:
     )
 
 
+_SYSTEM_PROMPT = (
+    "Tu es un rédacteur en chef d'une revue de presse quotidienne. "
+    "Tu réponds toujours en français, avec des résumés factuels et neutres."
+)
+
+
+@workflows.activity(
+    start_to_close_timeout=timedelta(seconds=120), retry_policy_max_attempts=3
+)
+async def pick_stories(model: str, system_prompt: str, user_prompt: str) -> CategoryPicks:
+    """Ask the model to pick the most important stories of one category."""
+    from mistralai.client.models import ResponseFormat
+    from mistralai.extra import response_format_from_pydantic_model
+    from mistralai.workflows.plugins.mistralai.utils import get_mistral_client
+
+    client = get_mistral_client()
+    response = await client.chat.complete_async(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        response_format=ResponseFormat.model_validate(
+            response_format_from_pydantic_model(CategoryPicks)
+        ),
+    )
+    content = response.choices[0].message.content if response.choices else None
+    if not content:
+        raise workflows.WorkflowError("The model returned no content for this category.")
+    return CategoryPicks.model_validate_json(str(content))
+
+
 def _build_markdown(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
     sections = [f"# Résumé d'actualité — {date_label}"]
     for category, picks in categories.items():
@@ -210,20 +234,12 @@ class DailyNewsDigest:
         count = data.picks_per_category
         picks_by_category: dict[str, list[NewsPick]] = {}
         for category, items in categories.items():
-            request = ChatCompletionRequest(
+            picks = await pick_stories(
                 model=digest_env.digest_model,
-                messages=[
-                    SystemMessage(
-                        content=(
-                            "Tu es un rédacteur en chef d'une revue de presse quotidienne. "
-                            "Tu réponds toujours en français, avec des résumés factuels et neutres."
-                        )
-                    ),
-                    UserMessage(content=_picks_prompt(category, items, count)),
-                ],
+                system_prompt=_SYSTEM_PROMPT,
+                user_prompt=_picks_prompt(category, items, count),
             )
-            parsed = await chat_parse_to_model(CategoryPicks, request)
-            picks_by_category[category] = parsed.picks
+            picks_by_category[category] = picks.picks
 
         now = workflows.workflow.now()
         date_label = now.strftime("%d/%m/%Y")

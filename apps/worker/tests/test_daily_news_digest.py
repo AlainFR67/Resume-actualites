@@ -6,14 +6,6 @@ from datetime import timedelta
 import pytest
 import temporalio.client
 from mistralai import workflows
-from mistralai.client.models import (
-    AssistantMessage,
-    ChatCompletionChoice,
-    ChatCompletionResponse,
-    ResponseFormat,
-    UsageInfo,
-)
-from mistralai.workflows.plugins.mistralai import ChatCompletionRequest
 from mistralai.workflows.testing import create_test_worker
 
 from worker.workflows.daily_news_digest import (
@@ -77,32 +69,11 @@ async def _fake_fetch_feed(url: str, limit: int = 20) -> list[FeedItem]:
     return [_item(title) for title in feed_titles.get(url, [url])][:limit]
 
 
-@workflows.activity(name="mistralai_chat_parse")
-async def _fake_chat_parse(
-    params: ChatCompletionRequest, response_format: ResponseFormat
-) -> ChatCompletionResponse:
-    return ChatCompletionResponse(
-        id="test",
-        created=0,
-        model=params.model,
-        object="chat.completion",
-        usage=UsageInfo(),
-        choices=[
-            ChatCompletionChoice(
-                index=0,
-                finish_reason="stop",
-                message=AssistantMessage(
-                    content=_picks(
-                        ["Info 1", "Info 2", "Info 3", "Info 4", "Info 5"]
-                    ).model_dump_json(),
-                ),
-            )
-        ],
-    )
-
-
-def _worker(activities: list) -> None:
-    raise NotImplementedError
+@workflows.activity(name="pick_stories")
+async def _fake_pick_stories(
+    model: str, system_prompt: str, user_prompt: str
+) -> CategoryPicks:
+    return _picks(["Info 1", "Info 2", "Info 3", "Info 4", "Info 5"])
 
 
 def test_parse_feed_rss() -> None:
@@ -129,7 +100,7 @@ async def test_default_run_returns_digest_without_sending(temporal_env) -> None:
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
+        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
@@ -163,7 +134,7 @@ async def test_send_email_input_sends_to_the_requested_recipient(temporal_env) -
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
+        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
@@ -188,7 +159,7 @@ async def test_send_email_without_recipient_fails(temporal_env) -> None:
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_chat_parse, fake_send_email],
+        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
