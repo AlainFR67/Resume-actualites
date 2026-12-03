@@ -208,6 +208,29 @@ def _build_html(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
 @workflows.activity(
     start_to_close_timeout=timedelta(seconds=60), retry_policy_max_attempts=2
 )
+def _smtp_diagnostics() -> str:
+    """Names-only diagnosis of the workspace-secret path, for a missing-credential error."""
+    import os
+
+    enabled = os.environ.get("MISTRAL_SECRETS_ENABLED", "").strip().lower()
+    api_key = os.environ.get("MISTRAL_API_KEY", "").strip()
+    names: object = "not-queried"
+    if api_key and enabled in {"1", "true", "yes", "on"}:
+        try:
+            from env._mistral_secrets import _PUBLIC_API, _workspace
+
+            names = sorted(_workspace(_PUBLIC_API, api_key)._known_names())
+        except Exception as error:
+            names = f"listing failed: {type(error).__name__}"
+    return (
+        f"MISTRAL_SECRETS_ENABLED={enabled!r}, MISTRAL_API_KEY_set={bool(api_key)}, "
+        f"workspace_secret_names={names}"
+    )
+
+
+@workflows.activity(
+    start_to_close_timeout=timedelta(seconds=60), retry_policy_max_attempts=2
+)
 async def send_email(subject: str, html_body: str, recipient: str) -> None:
     """Send the digest email through the configured SMTP account."""
     import smtplib
@@ -217,7 +240,8 @@ async def send_email(subject: str, html_body: str, recipient: str) -> None:
     if not username or not password:
         raise workflows.WorkflowError(
             "SMTP credentials are missing: set the SMTP_USERNAME and SMTP_PASSWORD workspace "
-            "secrets (or local environment variables) so the digest can send its email."
+            "secrets (or local environment variables) so the digest can send its email. "
+            f"Diagnostics: {_smtp_diagnostics()}"
         )
     sender_address = digest_env.digest_sender_email or username
     sender = formataddr(parseaddr(sender_address))
