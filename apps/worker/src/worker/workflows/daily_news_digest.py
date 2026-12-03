@@ -1,10 +1,11 @@
 """Daily news digest: the five most important stories for the world, France and Alsace.
 
-The workflow fetches three RSS feeds, has a Mistral model pick and summarize the most important
-stories of each feed, and returns the digest as markdown, readable directly in the execution
-result or in Vibe. Sending the digest by email is opt-in through the `send_email` input: the
-recipient must then be configured (see `env.digest`); sending goes through a workspace-secret
-SMTP account, so unattended scheduled runs can send without any user being connected.
+The workflow fetches three RSS feeds and today's Strasbourg forecast, has a Mistral model pick
+and summarize the most important stories of each feed, and returns the digest as markdown,
+readable directly in the execution result or in Vibe. Sending the digest by email is opt-in
+through the `send_email` input: the recipient must then be configured (see `env.digest`); the
+styled HTML email ends with the weather, and sending goes through a workspace-secret SMTP
+account, so unattended scheduled runs can send without any user being connected.
 """
 
 import asyncio
@@ -12,7 +13,7 @@ import html as html_module
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
 
@@ -46,6 +47,12 @@ class NewsPick(BaseModel):
 
 class CategoryPicks(BaseModel):
     picks: list[NewsPick] = Field(min_length=_DEFAULT_PICKS, max_length=_DEFAULT_PICKS)
+
+
+class WeatherInfo(BaseModel):
+    temp_max: float
+    temp_min: float
+    conditions: str
 
 
 class DigestInput(BaseModel):
@@ -118,6 +125,62 @@ async def fetch_feed(url: str, limit: int = _FEED_LIMIT) -> list[FeedItem]:
     return _parse_feed(response.text)[:limit]
 
 
+_STRASBOURG_WEATHER_URL = (
+    "https://api.open-meteo.com/v1/forecast?latitude=48.5833&longitude=7.7458"
+    "&daily=temperature_2m_max,temperature_2m_min,weather_code"
+    "&timezone=Europe%2FParis&forecast_days=1"
+)
+_WMO_CONDITIONS = {
+    0: "Ciel dégagé",
+    1: "Plutôt dégagé",
+    2: "Partiellement nuageux",
+    3: "Ciel couvert",
+    45: "Brouillard",
+    48: "Brouillard givrant",
+    51: "Bruine légère",
+    53: "Bruine",
+    55: "Bruine dense",
+    56: "Bruine verglaçante",
+    57: "Bruine verglaçante dense",
+    61: "Pluie faible",
+    63: "Pluie",
+    65: "Pluie forte",
+    66: "Pluie verglaçante",
+    67: "Pluie verglaçante forte",
+    71: "Neige faible",
+    73: "Neige",
+    75: "Neige forte",
+    77: "Grains de neige",
+    80: "Averses de pluie",
+    81: "Averses de pluie",
+    82: "Fortes averses de pluie",
+    85: "Averses de neige",
+    86: "Fortes averses de neige",
+    95: "Orage",
+    96: "Orage avec grêle",
+    99: "Orage avec forte grêle",
+}
+
+
+@workflows.activity(
+    start_to_close_timeout=timedelta(seconds=30), retry_policy_max_attempts=1
+)
+async def fetch_weather() -> WeatherInfo:
+    """Fetch today's Strasbourg forecast from the open Open-Meteo API."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT_SECONDS) as client:
+        response = await client.get(_STRASBOURG_WEATHER_URL)
+        response.raise_for_status()
+    daily = response.json()["daily"]
+    code = int(daily["weather_code"][0])
+    return WeatherInfo(
+        temp_max=float(daily["temperature_2m_max"][0]),
+        temp_min=float(daily["temperature_2m_min"][0]),
+        conditions=_WMO_CONDITIONS.get(code, "Conditions variables"),
+    )
+
+
 def _picks_prompt(category: str, items: list[FeedItem], count: int) -> str:
     listing = "\n".join(
         f"- {item.title}" + (f" — {item.summary}" if item.summary else "")
@@ -177,31 +240,98 @@ async def pick_stories(model: str, system_prompt: str, user_prompt: str) -> Cate
     return CategoryPicks.model_validate_json(text)
 
 
-def _build_markdown(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
+_FRENCH_DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+_FRENCH_MONTHS = [
+    "janvier", "février", "mars", "avril", "mai", "juin",
+    "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+]
+
+
+def _french_date(now: datetime) -> str:
+    return f"{_FRENCH_DAYS[now.weekday()]} {now.day} {_FRENCH_MONTHS[now.month - 1]} {now.year}"
+
+
+def _build_markdown(
+    date_label: str, categories: dict[str, list[NewsPick]], weather: WeatherInfo | None
+) -> str:
     sections = [f"# Résumé d'actualité — {date_label}"]
     for category, picks in categories.items():
         sections.append(f"\n## {category}\n")
-        for pick in picks:
-            sections.append(f"- **[{pick.title}]({pick.url})** — {pick.summary}")
+        for index, pick in enumerate(picks, 1):
+            sections.append(f"{index}. **[{pick.title}]({pick.url})** — {pick.summary}")
+    if weather is not None:
+        sections.append(
+            f"\n## ⛅ Météo à Strasbourg aujourd'hui\n\n"
+            f"{weather.temp_min:.0f} à {weather.temp_max:.0f} °C, {weather.conditions.lower()} "
+            "(source : Open-Meteo)."
+        )
     sections.append("\n---\n*Résumé automatique de votre agent Mistral.*")
     return "\n".join(sections)
 
 
-def _build_html(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
+def _build_text(
+    date_label: str, categories: dict[str, list[NewsPick]], weather: WeatherInfo | None
+) -> str:
+    lines = [f"RÉSUMÉ D'ACTUALITÉ — {date_label}"]
+    for category, picks in categories.items():
+        lines.append(f"\n{category.upper()}")
+        for index, pick in enumerate(picks, 1):
+            lines.append(f"{index}. {pick.title} — {pick.summary} ({pick.url})")
+    if weather is not None:
+        lines.append(
+            f"\nMÉTÉO À STRASBOURG AUJOURD'HUI : {weather.temp_min:.0f} à "
+            f"{weather.temp_max:.0f} °C, {weather.conditions.lower()} (Open-Meteo)."
+        )
+    return "\n".join(lines)
+
+
+def _build_html(
+    date_label: str, categories: dict[str, list[NewsPick]], weather: WeatherInfo | None
+) -> str:
+    section_styles = {
+        "Monde": ("🌍 MONDE", "#eaf2fb", "#1a4f8b"),
+        "France": ("🇫🇷 FRANCE", "#eef0fb", "#4338ca"),
+        "Alsace": ("🥨 ALSACE", "#fdeee9", "#b4531f"),
+    }
     sections: list[str] = []
     for category, picks in categories.items():
-        entries = "".join(
-            f'<li><strong><a href="{pick.url}">{html_module.escape(pick.title)}</a></strong>'
-            f"<br>{html_module.escape(pick.summary)}</li>"
-            for pick in picks
+        label, background, color = section_styles.get(
+            category, (category.upper(), "#f3f4f6", "#374151")
         )
-        sections.append(f"<h2>{html_module.escape(category)}</h2><ul>{entries}</ul>")
-    body = "".join(sections)
+        entries = "".join(
+            f'<p style="margin:0 0 14px;font-size:15px;line-height:1.55;">'
+            f'<b>{index}. <a href="{html_module.escape(pick.url)}" '
+            f'style="color:inherit;text-decoration:none;">{html_module.escape(pick.title)}</a></b>'
+            f'<br><span style="color:#4b5563">{html_module.escape(pick.summary)}</span></p>'
+            for index, pick in enumerate(picks, 1)
+        )
+        sections.append(
+            f'<h2 style="background:{background};color:{color};padding:8px 12px;'
+            f'border-radius:8px;font-size:16px;margin:24px 0 12px;">{label}</h2>{entries}'
+        )
+    weather_block = ""
+    if weather is not None:
+        weather_block = (
+            '<h2 style="background:#f6f8fb;border:1px solid #e2e8f0;padding:8px 12px;'
+            'border-radius:8px;font-size:16px;margin:24px 0 12px;">'
+            "⛅ MÉTÉO À STRASBOURG AUJOURD'HUI</h2>"
+            '<div style="background:#f6f8fb;border:1px solid #e2e8f0;border-radius:8px;padding:14px;">'
+            f'<span style="font-size:26px;font-weight:bold;">{weather.temp_min:.0f} °C / '
+            f'{weather.temp_max:.0f} °C</span><br>'
+            f'<span style="color:#4b5563">{html_module.escape(weather.conditions)} · '
+            "Source : Open-Meteo</span></div>"
+        )
     return (
-        f'<html><body style="font-family: sans-serif; max-width: 640px;">'
-        f"<h1>Résumé d'actualité — {html_module.escape(date_label)}</h1>{body}"
-        f'<p style="color: #888; font-size: 12px;">Résumé automatique envoyé chaque matin à 6h '
-        f"par votre agent Mistral.</p></body></html>"
+        '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+        '<body style="font-family: Arial, sans-serif;margin:0;padding:16px;">'
+        '<div style="background:#14365c;color:#ffffff;border-radius:10px;padding:18px 20px;">'
+        '<h1 style="margin:0;font-size:20px;">📰 Votre résumé d\'actualité</h1>'
+        f'<p style="margin:4px 0 0;font-size:14px;opacity:.85;">{html_module.escape(date_label)}</p></div>'
+        + "".join(sections)
+        + weather_block
+        + '<p style="color:#9ca3af;font-size:12px;margin-top:24px;">'
+        "Sources : Le Monde, franceinfo, DNA (flux RSS) · "
+        "Résumé généré par votre agent d'actualités.</p></body></html>"
     )
 
 
@@ -228,7 +358,7 @@ def _smtp_diagnostics() -> str:
 @workflows.activity(
     start_to_close_timeout=timedelta(seconds=60), retry_policy_max_attempts=2
 )
-async def send_email(subject: str, html_body: str, recipient: str) -> None:
+async def send_email(subject: str, html_body: str, text_body: str, recipient: str) -> None:
     """Send the digest email through the configured SMTP account."""
     import smtplib
 
@@ -246,9 +376,7 @@ async def send_email(subject: str, html_body: str, recipient: str) -> None:
     message["From"] = sender
     message["To"] = recipient
     message["Subject"] = subject
-    message.set_content(
-        "Ce résumé contient du HTML. Ouvrez-le dans un client de messagerie compatible."
-    )
+    message.set_content(text_body)
     message.add_alternative(html_body, subtype="html")
     with smtplib.SMTP(digest_env.smtp_host, digest_env.smtp_port, timeout=30) as server:
         server.starttls()
@@ -277,10 +405,16 @@ class DailyNewsDigest:
             picks_by_category[category] = picks.picks
 
         now = workflows.workflow.now()
-        date_label = now.strftime("%d/%m/%Y")
+        date_label = _french_date(now)
         subject = f"Votre résumé d'actualité du {date_label}"
-        markdown = _build_markdown(date_label, picks_by_category)
-        html_body = _build_html(date_label, picks_by_category)
+        weather: WeatherInfo | None = None
+        try:
+            weather = await fetch_weather()
+        except Exception:
+            weather = None
+        markdown = _build_markdown(date_label, picks_by_category, weather)
+        html_body = _build_html(date_label, picks_by_category, weather)
+        text_body = _build_text(date_label, picks_by_category, weather)
         sent_to: str | None = None
         if data.send_email:
             recipient = data.recipient_email or digest_env.digest_recipient_email
@@ -289,7 +423,12 @@ class DailyNewsDigest:
                     "No recipient configured: pass recipient_email in the input or set "
                     "DIGEST_RECIPIENT_EMAIL in the deployment settings."
                 )
-            await send_email(subject=subject, html_body=html_body, recipient=recipient)
+            await send_email(
+                subject=subject,
+                html_body=html_body,
+                text_body=text_body,
+                recipient=recipient,
+            )
             sent_to = recipient
         return ChatAssistantWorkflowOutput(
             content=[TextOutput(text=markdown)],

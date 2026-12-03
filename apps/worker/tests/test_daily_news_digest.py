@@ -10,6 +10,7 @@ from mistralai.workflows.testing import create_test_worker
 
 from worker.workflows.daily_news_digest import (
     CategoryPicks,
+    WeatherInfo,
     DailyNewsDigest,
     FeedItem,
     NewsPick,
@@ -76,6 +77,11 @@ async def _fake_pick_stories(
     return _picks(["Info 1", "Info 2", "Info 3", "Info 4", "Info 5"])
 
 
+@workflows.activity(name="fetch_weather")
+async def _fake_fetch_weather() -> WeatherInfo:
+    return WeatherInfo(temp_max=8.0, temp_min=3.0, conditions="Ciel couvert")
+
+
 def test_parse_feed_rss() -> None:
     items = _parse_feed(RSS_SAMPLE)
     assert [item.title for item in items] == ["Première dépêche", "Deuxième dépêche"]
@@ -94,13 +100,20 @@ async def test_default_run_returns_digest_without_sending(temporal_env) -> None:
     sent: list[str] = []
 
     @workflows.activity(name="send_email")
-    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
+    async def fake_send_email(
+        subject: str, html_body: str, text_body: str, recipient: str
+    ) -> None:
         sent.append(recipient)  # pragma: no cover
 
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
+        activities=[
+            _fake_fetch_feed,
+            _fake_pick_stories,
+            _fake_fetch_weather,
+            fake_send_email,
+        ],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
@@ -128,13 +141,20 @@ async def test_send_email_input_sends_to_the_requested_recipient(temporal_env) -
     sent: list[str] = []
 
     @workflows.activity(name="send_email")
-    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
+    async def fake_send_email(
+        subject: str, html_body: str, text_body: str, recipient: str
+    ) -> None:
         sent.append(recipient)
 
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
+        activities=[
+            _fake_fetch_feed,
+            _fake_pick_stories,
+            _fake_fetch_weather,
+            fake_send_email,
+        ],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
@@ -153,13 +173,20 @@ async def test_send_email_without_recipient_fails(temporal_env) -> None:
     sent: list[str] = []
 
     @workflows.activity(name="send_email")
-    async def fake_send_email(subject: str, html_body: str, recipient: str) -> None:
+    async def fake_send_email(
+        subject: str, html_body: str, text_body: str, recipient: str
+    ) -> None:
         sent.append(recipient)  # pragma: no cover
 
     async with create_test_worker(
         temporal_env,
         workflows=[DailyNewsDigest],
-        activities=[_fake_fetch_feed, _fake_pick_stories, fake_send_email],
+        activities=[
+            _fake_fetch_feed,
+            _fake_pick_stories,
+            _fake_fetch_weather,
+            fake_send_email,
+        ],
     ):
         handle = await temporal_env.client.start_workflow(
             "daily_news_digest",
