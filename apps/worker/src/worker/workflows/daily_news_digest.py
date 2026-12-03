@@ -205,9 +205,6 @@ def _build_html(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
     )
 
 
-@workflows.activity(
-    start_to_close_timeout=timedelta(seconds=60), retry_policy_max_attempts=2
-)
 def _smtp_diagnostics() -> str:
     """Names-only diagnosis of the workspace-secret path, for a missing-credential error."""
     import os
