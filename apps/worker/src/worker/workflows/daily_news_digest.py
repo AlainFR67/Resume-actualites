@@ -137,6 +137,18 @@ _SYSTEM_PROMPT = (
 )
 
 
+def _message_text(content: object) -> str:
+    """Extract the text of a chat message, skipping thinking chunks."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for chunk in content or []:
+        text = getattr(chunk, "text", None)
+        if text:
+            parts.append(text)
+    return "".join(parts)
+
+
 @workflows.activity(
     start_to_close_timeout=timedelta(seconds=120), retry_policy_max_attempts=3
 )
@@ -158,9 +170,10 @@ async def pick_stories(model: str, system_prompt: str, user_prompt: str) -> Cate
         ),
     )
     content = response.choices[0].message.content if response.choices else None
-    if not content:
+    text = _message_text(content)
+    if not text:
         raise workflows.WorkflowError("The model returned no content for this category.")
-    return CategoryPicks.model_validate_json(str(content))
+    return CategoryPicks.model_validate_json(text)
 
 
 def _build_markdown(date_label: str, categories: dict[str, list[NewsPick]]) -> str:
